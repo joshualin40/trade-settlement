@@ -1,5 +1,0 @@
-if(EXISTS "/Users/joshua/Projects/Phillip/trade-settlement/build-tsan/testing[1]_tests.cmake")
-  include("/Users/joshua/Projects/Phillip/trade-settlement/build-tsan/testing[1]_tests.cmake")
-else()
-  add_test(testing_NOT_BUILT testing_NOT_BUILT)
-endif()
