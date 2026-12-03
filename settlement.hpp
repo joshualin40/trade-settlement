@@ -1,6 +1,9 @@
 #pragma once
 
+#include <atomic>
+#include <cassert>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -8,6 +11,7 @@
 #include <queue>
 #include <unordered_map>
 #include <random> 
+#include <thread>
 
 namespace settlement {
 
@@ -103,8 +107,94 @@ class BlockingQueue {
         bool closed;
 };
 
+// lock free queue (based on dmitry vyukov's bounded mpmc queue)
+// each slot has a sequence number:
+// seq == pos means slot is empty and a producer can write to it
+// seq == pos + 1 means slot has data and a consumer can read it
+template<typename T>
+class LockFreeQueue {
+    public:
+        LockFreeQueue(size_t capacity = 1024) : mask(capacity - 1), buffer(std::make_unique<Cell[]>(capacity)) {
+            assert((capacity & (capacity - 1)) == 0); // needs to be power of 2 so we can use & mask instead of %
+            for (size_t i = 0; i < capacity; ++i) {
+                buffer[i].seq.store(i, std::memory_order_relaxed);
+            }
+        }
+
+        bool try_push(const T& item) {
+            size_t pos = tail.load(std::memory_order_relaxed);
+            while (true) {
+                Cell& cell = buffer[pos & mask];
+                size_t seq = cell.seq.load(std::memory_order_acquire);
+                intptr_t diff = (intptr_t)seq - (intptr_t)pos;
+                if (diff == 0) {
+                    // try to claim the slot. if CAS fails pos gets updated to the new tail
+                    if (tail.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed)) {
+                        cell.data = item;
+                        cell.seq.store(pos + 1, std::memory_order_release); // release so consumer sees data
+                        return true;
+                    }
+                }
+                else if (diff < 0) return false; // full
+                else pos = tail.load(std::memory_order_relaxed); // another producer took it
+            }
+        }
+
+        bool try_pop(T& item) {
+            size_t pos = head.load(std::memory_order_relaxed);
+            while (true) {
+                Cell& cell = buffer[pos & mask];
+                size_t seq = cell.seq.load(std::memory_order_acquire);
+                intptr_t diff = (intptr_t)seq - (intptr_t)(pos + 1);
+                if (diff == 0) {
+                    if (head.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed)) {
+                        item = cell.data;
+                        cell.seq.store(pos + mask + 1, std::memory_order_release); // slot is free for next time around
+                        return true;
+                    }
+                }
+                else if (diff < 0) return false; // empty
+                else pos = head.load(std::memory_order_relaxed);
+            }
+        }
+
+        // same push/pop/close as BlockingQueue so producer and consumer can use either
+        // no cv here so we just spin + yield
+        void push(T item) {
+            while (!try_push(item)) std::this_thread::yield();
+        }
+
+        std::optional<T> pop() {
+            T item;
+            while (true) {
+                if (try_pop(item)) return item;
+                if (closed.load(std::memory_order_acquire)) {
+                    // try once more, producers are all done when close() gets called
+                    if (try_pop(item)) return item;
+                    return std::nullopt;
+                }
+                std::this_thread::yield();
+            }
+        }
+
+        void close() {
+            closed.store(true, std::memory_order_release);
+        }
+    private:
+        struct Cell {
+            std::atomic<size_t> seq;
+            T data;
+        };
+        size_t mask;
+        std::unique_ptr<Cell[]> buffer;
+        alignas(64) std::atomic<size_t> head{0}; // put on different cache lines to avoid false sharing
+        alignas(64) std::atomic<size_t> tail{0};
+        std::atomic<bool> closed{false};
+};
+
 // utility functions
-void producer(unsigned int seed, BlockingQueue<Trade>& q, int trades_per_producer) {
+template<typename Queue>
+void producer(unsigned int seed, Queue& q, int trades_per_producer) {
     std::mt19937 engine(seed); 
     std::uniform_int_distribution<int> account_distrib(0,19);
     std::uniform_int_distribution<int> amount_distrib(1,1'000);
@@ -118,7 +208,8 @@ void producer(unsigned int seed, BlockingQueue<Trade>& q, int trades_per_produce
     }
 }
 
-void consumer(Counter& counter, BlockingQueue<Trade>& q, Ledger& l) {
+template<typename Queue>
+void consumer(Counter& counter, Queue& q, Ledger& l) {
     auto trade = q.pop(); 
     while (trade.has_value()) {
         if (l.settle(trade.value())) counter.settled += 1;

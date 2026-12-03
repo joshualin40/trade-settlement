@@ -14,21 +14,22 @@ const int STARTING_BALANCE = 1'000'000;
 const int TRADES_PER_PRODUCER = 100'000; 
 
 
-int main() {
+template<typename Queue>
+void run(const char* name) {
     std::random_device rd; 
     unsigned int seed1 = rd(); 
     unsigned int seed2 = rd(); 
 
-    BlockingQueue<Trade> q; 
-    std::thread p1(producer, seed1, std::ref(q), TRADES_PER_PRODUCER); 
-    std::thread p2(producer, seed2, std::ref(q), TRADES_PER_PRODUCER); 
+    Queue q; 
+    std::thread p1(producer<Queue>, seed1, std::ref(q), TRADES_PER_PRODUCER); 
+    std::thread p2(producer<Queue>, seed2, std::ref(q), TRADES_PER_PRODUCER); 
 
     Ledger l(ACCOUNT_NUMBERS, STARTING_BALANCE); 
     std::vector<Counter> counters(4, Counter{0,0});
-    std::thread c1(consumer, std::ref(counters[0]), std::ref(q), std::ref(l)); 
-    std::thread c3(consumer, std::ref(counters[2]), std::ref(q), std::ref(l)); 
-    std::thread c4(consumer, std::ref(counters[3]), std::ref(q), std::ref(l)); 
-    std::thread c2(consumer, std::ref(counters[1]), std::ref(q), std::ref(l));  
+    std::thread c1(consumer<Queue>, std::ref(counters[0]), std::ref(q), std::ref(l)); 
+    std::thread c3(consumer<Queue>, std::ref(counters[2]), std::ref(q), std::ref(l)); 
+    std::thread c4(consumer<Queue>, std::ref(counters[3]), std::ref(q), std::ref(l)); 
+    std::thread c2(consumer<Queue>, std::ref(counters[1]), std::ref(q), std::ref(l));  
 
     p1.join(); // join producers
     p2.join();  
@@ -42,8 +43,14 @@ int main() {
         total_settled += counters[i].settled; 
         total_rejected += counters[i].rejected; 
     }
+    std::cout << "--- " << name << " ---\n";
     std::cout << "Total Settled: " << total_settled << '\n' << "Total Rejected: " << total_rejected << '\n'; 
-    std::cout << "Total: " << l.total();  
+    std::cout << "Total: " << l.total() << '\n';  
+}
+
+int main() {
+    run<BlockingQueue<Trade>>("BlockingQueue");
+    run<LockFreeQueue<Trade>>("LockFreeQueue");
 }
 
 // std::atomic are faster than wrappiong regular variables in a mutex because they don't use a lock 

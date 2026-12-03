@@ -1,0 +1,10 @@
+{
+	"InstallScripts" : 
+	[
+		"/Users/joshua/Projects/Phillip/trade-settlement/build-tsan/cmake_install.cmake",
+		"/Users/joshua/Projects/Phillip/trade-settlement/build-tsan/external/googletest/cmake_install.cmake",
+		"/Users/joshua/Projects/Phillip/trade-settlement/build-tsan/external/googletest/googlemock/cmake_install.cmake",
+		"/Users/joshua/Projects/Phillip/trade-settlement/build-tsan/external/googletest/googletest/cmake_install.cmake"
+	],
+	"Parallel" : false
+}
